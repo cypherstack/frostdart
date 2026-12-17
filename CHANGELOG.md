@@ -1,5 +1,7 @@
 ## Unreleased
 
+* Use dnix 0.1.0 from pub.dev and pin the native build and CI to the
+  matching release commit.
 * Update dnix to support native Windows source and development builds through
   WSL2, including the `wsl_distribution` user define and fixes for paths
   containing percent escapes. Source builds still verify the existing
@@ -10,7 +12,8 @@
 * Reproducible builds: source paths are remapped onto canonical prefixes, Apple dylibs get an `@rpath` install name with header padding and are linked without a debug map instead of stripped afterwards, PE timestamps derive from content, C objects carry no debug info or compiler identification, and deployment targets are fixed at the floors in `dnix.json`.
 * Nix flake with sandboxed reference builds of the Linux, Android, and Windows targets from hash-pinned toolchains, plus an Apple build under a pinned Xcode.
 * Cross-host identity: cargo gets a fixed host triple through a rustc wrapper so crate metadata hashes do not depend on the build host, and the Windows target compiles its C code with zig's clang like the Linux targets.
-* CI builds the reference targets on four hosts, rebuilds each from scratch, and fails on any cross-host difference.
+* When native build inputs change, CI builds on four hosts and checks the
+  outputs against each other and `dnix.lock`.
 * Pin Rust 1.99.1. Earlier toolchains strip Apple dynamic libraries with a misaligned `__LINKEDIT` string pool, which iOS 27 and macOS 27 refuse to load.
 
 ## 0.3.0

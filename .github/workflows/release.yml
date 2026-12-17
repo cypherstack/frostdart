@@ -3,7 +3,12 @@ name: Test native assets
 on:
   push:
     branches: [main]
+    paths-ignore: &docs
+      - README.md
+      - CHANGELOG.md
+      - doc/**
   pull_request:
+    paths-ignore: *docs
   workflow_dispatch:
 
 permissions:
@@ -14,55 +19,93 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, xcode-27, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+  plan:
+    name: Select test platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.release.outputs.mode }}
+      runners: ${{ steps.release.outputs.runners }}
+      rust: ${{ steps.changes.outputs.rust }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dart-lang/setup-dart@v1
-        with:
-          sdk: '3.13.0'
-      - uses: dtolnay/rust-toolchain@1.99.1
-        if: matrix.os == 'ubuntu-24.04'
-      # The hook builds through the Nix flake; before the first native
-      # release that is the only path, and it is unavailable on Windows.
-      - uses: DeterminateSystems/nix-installer-action@v23
-        if: runner.os != 'Windows'
-      - run: dart pub get --no-example
-      - run: dart analyze lib test hook tool
-      # Prebuilt libraries exist once the lock's release is published from the
-      # default branch of the repository dnix.json names; until then only
-      # hosts with Nix can build them.
-      - name: Check whether the lock's release is published
+          fetch-depth: 2
+      - name: Check for Rust changes on pull requests
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the PR merge commit with its base. Run all checks on
+          # main, manual runs and when the base is unavailable.
+          if [[ -n "$BASE" ]] && git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null &&
+             git diff --quiet "$BASE" HEAD -- src/serai .gitattributes .github/workflows; then
+            echo rust=false >> "$GITHUB_OUTPUT"
+          else
+            echo rust=true >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check the release once before starting platform runners
         id: release
         shell: bash
         run: |
-          repository=$(jq -r .repository dnix.json | sed 's/\.git$//; s#/$##')
-          tag="native-$(jq -r .release dnix.lock)"
-          url="$repository/releases/tag/$tag"
-          echo "published=$([ "$(curl -s -o /dev/null -w '%{http_code}' "$url")" = 200 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      # Prebuilt once published; until then Linux and macOS verify the source
-      # build against the lock, and Windows, without Nix, skips the tests.
+          repository=$(jq -er .repository dnix.json | sed 's/\.git$//; s#/$##')
+          tag="native-$(jq -er .release dnix.lock)"
+          status=$(curl --proto '=https' -sSIL --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' "$repository/releases/tag/$tag")
+          case "$status" in
+            200)
+              echo mode=prebuilt >> "$GITHUB_OUTPUT"
+              echo 'runners=["ubuntu-24.04", "ubuntu-24.04-arm", "macos-26", "windows-latest"]' >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              # Windows needs a published DLL. Apple source builds require the pinned Xcode.
+              echo mode=source >> "$GITHUB_OUTPUT"
+              echo 'runners=["ubuntu-24.04", "ubuntu-24.04-arm", "xcode-27"]' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Could not check $tag (HTTP $status)"
+              exit 1
+              ;;
+          esac
+
+  test:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.runners) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d # v1.8.1
+        with:
+          sdk: '3.13.0'
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        if: needs.plan.outputs.mode == 'source'
       - name: Choose the build mode
         shell: bash
-        run: echo '${{ steps.release.outputs.published == 'true' && 'prebuilt' || 'source' }}' > .dnix-build
-      # On failure the last lines become an annotation, readable without
-      # access to the logs.
+        run: echo "${{ needs.plan.outputs.mode }}" > .dnix-build
+      - run: dart pub get --no-example
+      - name: Analyze the package
+        if: matrix.os == 'ubuntu-24.04'
+        run: dart analyze lib test hook tool
       - name: Run dart test
-        if: runner.os != 'Windows' || steps.release.outputs.published == 'true'
         shell: bash
         run: |
           if ! dart test 2>&1 | tee test.log; then
             echo "::error::$(tail -c 1500 test.log | tr '\n' ' ')"
             exit 1
           fi
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        if: &rust-tests matrix.os == 'ubuntu-24.04' && needs.plan.outputs.rust == 'true'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: *rust-tests
+        with:
+          workspaces: src/serai
       - name: Rust tests
-        if: matrix.os == 'ubuntu-24.04'
+        if: *rust-tests
         working-directory: src/serai/hrf
         run: cargo test --locked --workspace --exclude bitcoin-serai
