@@ -64,6 +64,12 @@ copy the lock CI prints once every host is green. CI
 the lock disagrees, and publishes the release when the lock reaches the
 default branch. Nothing is ever committed by CI, and old releases stay.
 
+To update [dnix](https://pub.dev/packages/dnix), change the version in
+`pubspec.yaml` and pin the corresponding release commit in `flake.nix`
+and `.github/workflows/native.yml`. Run `nix flake lock` and check
+`dnix.lock` with `dart tool/update_lock.dart`. The native workflow runs
+when build inputs change and can also be started manually.
+
 Anyone can rebuild one platform with Nix and compare:
 `dart tool/verify_release.dart linux` (or android, windows, macos, ios, or a
 target triple). Native Windows Dart invokes Nix inside WSL2 for non-Apple
@@ -72,8 +78,7 @@ whatever `xcode-select` points at.
 
 ### How the build stays reproducible
 
-The build comes from the shared [dnix](https://github.com/cypherstack/dnix)
-package: `flake.nix` hands it `dnix.json`, and dnix builds every non-Apple
+The flake passes `dnix.json` to dnix, which builds every non-Apple
 target in a Nix sandbox from toolchains pinned by hash, with the same bytes
 on Linux, macOS, and WSL2, and the Apple targets with the pinned Xcode. See
 dnix's documentation for how the output is kept independent of the host.
@@ -87,12 +92,12 @@ nix develop .#apple --command dnix-apple-build out   # Apple targets, pinned Xco
 
 Bumping Rust means changing `toolchains.rust` in `dnix.json`, plus
 `src/serai/hrf/rust-toolchain.toml` and the toolchain step in
-`.github/workflows/release.yml`, which serve `cargo test`. Bumping dnix means
-the same commit in `pubspec.yaml`, `flake.lock`, and
-`.github/workflows/native.yml`. Either is followed by `update_lock`.
+`.github/workflows/release.yml`, which serve `cargo test`. Run
+`dart tool/update_lock.dart` after a toolchain change.
 
 ### Tests
 
 `.github/workflows/release.yml` runs the Dart tests on every OS: against the
 prebuilt library once the lock's release is published, from source before
-that (Windows waits for the release), and the Rust tests on Linux.
+that (Windows waits for the release). Linux also runs the Rust tests on
+main, on manual runs and on pull requests that change Rust or CI files.
